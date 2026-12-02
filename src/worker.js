@@ -1,6 +1,6 @@
-import { HttpError, requireValue, text, DEPARTMENTS, DEPARTMENTS_EN, optionalText, certificateNumber, validateExam, publicExam, normalizeAnswers, grade, regrade, csvCell } from './domain.js';
+import { HttpError, requireValue, text, DEPARTMENTS, DEPARTMENTS_EN, deptLabel, optionalText, certificateNumber, validateExam, publicExam, normalizeAnswers, grade, regrade, csvCell } from './domain.js';
 import { readSession, cookie } from './auth.js';
-import { finalize, expireAttempts, dispatchNotifications, aiAnalysis } from './services.js';
+import { finalize, expireAttempts, dispatchNotifications, aiAnalysis, autoAnalyze } from './services.js';
 import {handleIdentity,authAvailability,normalizeEmail,adminEmails} from './identity.js';
 import { sampleExams } from './seed.js';
 const json = (data,status=200,headers={}) => Response.json(data,{status,headers:{'cache-control':'no-store',...headers}});
@@ -25,7 +25,7 @@ const INSERT_EXAM='INSERT INTO exams(id,title,department,duration_minutes,pass_p
 async function isHrEmail(env,email){return !!await stmt(env,'SELECT email FROM hr_users WHERE email=?',email).first();}
 async function exportCsv(env){
   const {results}=await env.DB.prepare('SELECT a.*,e.name,e.email,e.department FROM attempts a JOIN employees e ON e.id=a.employee_id ORDER BY a.started_at DESC').all();
-  const rows=[['รหัสพนักงาน','ชื่อ','อีเมล','ฝ่าย','ข้อสอบ','ครั้งที่','สถานะ','คะแนน','เต็ม','เปอร์เซ็นต์','ผู้ประเมิน','เวลาส่ง (UTC)','เลขที่ใบประกาศ'],...results.map(a=>{const r=a.result_json?JSON.parse(a.result_json):{};return[a.employee_id,a.name,a.email,DEPARTMENTS[a.department],JSON.parse(a.snapshot_json).title,a.attempt_no,a.status,r.earned,r.total,r.percent,a.reviewer,a.submitted_at?new Date(a.submitted_at).toISOString():'',a.status==='passed'?certificateNumber(a):''];})];
+  const rows=[['รหัสพนักงาน','ชื่อ','อีเมล','ฝ่าย','ข้อสอบ','ครั้งที่','สถานะ','คะแนน','เต็ม','เปอร์เซ็นต์','ผู้ประเมิน','เวลาส่ง (UTC)','เลขที่ใบประกาศ'],...results.map(a=>{const r=a.result_json?JSON.parse(a.result_json):{};return[a.employee_id,a.name,a.email,deptLabel(a.department),JSON.parse(a.snapshot_json).title,a.attempt_no,a.status,r.earned,r.total,r.percent,a.reviewer,a.submitted_at?new Date(a.submitted_at).toISOString():'',a.status==='passed'?certificateNumber(a):''];})];
   return new Response('\uFEFF'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n'),{headers:{'content-type':'text/csv; charset=utf-8','content-disposition':'attachment; filename="exam-results.csv"','cache-control':'no-store'}});
 }
 async function route(request,env,ctx,fetcher) {
@@ -92,7 +92,7 @@ async function route(request,env,ctx,fetcher) {
       }
       a=await finalize(env,a,answers);
       if(a.status==='in_progress')throw new HttpError(409,'ข้อมูลเปลี่ยนแปลง กรุณาโหลดหน้าใหม่');
-      ctx.waitUntil(dispatchNotifications(env).catch(()=>{}));return json({attempt:serializeAttempt(a)});
+      ctx.waitUntil(dispatchNotifications(env).catch(()=>{}));ctx.waitUntil(autoAnalyze(env,a.id).catch(()=>{}));return json({attempt:serializeAttempt(a)});
     }
   }
   if(path==='/api/admin/overview' && method==='GET') {

@@ -16,9 +16,12 @@
       "migrations_dir": "migrations"
     }
   ],
+  "ai": {
+    "binding": "AI"
+  },
   "vars": {
     "COMPANY_NAME": "SuperX Academy",
-    "AI_ENABLED": "false",
+    "AI_ENABLED": "true",
     "AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     "ADMIN_EMAILS": "phop@super-x.tech",
     "EMAIL_FROM": "SuperX Academy <noreply@super-x.tech>",

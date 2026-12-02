@@ -19,7 +19,7 @@ test('certificate is available only for passed attempts to the owner, HR and adm
  f.cookie=adminCookie;assert.equal((await f.request('/admin/employees/SX-001/profile',{name_en:'Somchai Jaidee'})).status,200);
  await f.employee('SX-001');const a=await startAndSubmit(f,examId,{q1:1});
  const mine=await f.request('/certificates/'+a.id);assert.equal(mine.status,200);const c=mine.body.certificate;
- assert.equal(c.name_en,'Somchai Jaidee');assert.equal(c.department_en,'Technical Department');assert.equal(c.title_en,'Technical Department Skills Assessment');assert.equal(c.percent,100);assert.match(c.number,/^SXA-/);
+ assert.equal(c.name_en,'Somchai Jaidee');assert.equal(c.department_en,'Technical and Installation Department');assert.equal(c.title_en,'Technical and Installation Department Skills Assessment');assert.equal(c.percent,100);assert.match(c.number,/^SXA-/);
  f.cookie=adminCookie;assert.equal((await f.request('/certificates/'+a.id)).status,200);
  const other=await f.request('/admin/employees',{id:'SX-002',name:'อีกคน',department:'technical',email:'sx-002@company.test'});assert.equal(other.status,201);
  await f.employee('SX-002');assert.equal((await f.request('/certificates/'+a.id)).status,404);
@@ -45,7 +45,7 @@ test('HR accounts cannot overlap employees or admins and deactivation ends the s
 
 test('seeded exams carry English titles onto the certificate',async()=>{
  const f=fixture();await f.admin();await f.request('/admin/seed',{});
- const row=await f.env.DB.prepare("SELECT title_en FROM exams WHERE id='superx-sales-v1'").first();assert.equal(row.title_en,'Robovan Product Knowledge for Sales');
+ const row=await f.env.DB.prepare("SELECT title_en FROM exams WHERE id='superx-sales-v2'").first();assert.equal(row.title_en,'Robovan Product Knowledge for Sales');
 });
 
 test('HR account auto-binds to Lark by company email and keeps HR role',async()=>{

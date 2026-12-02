@@ -1,5 +1,7 @@
-export const DEPARTMENTS = { technical: 'ฝ่ายเทคนิค', installation: 'ฝ่ายติดตั้ง', sales: 'ฝ่ายขาย' };
-export const DEPARTMENTS_EN = { technical: 'Technical Department', installation: 'Installation Department', sales: 'Sales Department' };
+export const DEPARTMENTS = { technical: 'ฝ่ายเทคนิคและติดตั้ง', sales: 'ฝ่ายขาย' };
+// ค่า installation เดิมถูกรวมเข้ากับ technical แล้ว เก็บชื่อไว้แสดงผลประวัติเก่า
+export const deptLabel = d => DEPARTMENTS[d] || (d === 'installation' ? DEPARTMENTS.technical : d);
+export const DEPARTMENTS_EN = { technical: 'Technical and Installation Department', installation: 'Technical and Installation Department', sales: 'Sales Department' };
 export function optionalText(value, max = 200) { if (value == null || (typeof value === 'string' && !value.trim())) return null; return text(value, max); }
 export function certificateNumber(attempt) { return 'SXA-' + new Date(attempt.reviewed_at || attempt.submitted_at).getUTCFullYear() + '-' + String(attempt.id).replace(/-/g, '').slice(0, 8).toUpperCase(); }
 export class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
