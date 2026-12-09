@@ -20,8 +20,8 @@ test('migration moves installation employees and exams into technical and hides 
 
 test('standard exams are 20 auto-graded questions worth 100 points for each department',async()=>{
  const f=fixture();await f.admin();await f.request('/admin/seed',{});
- const {exams}=(await f.request('/admin/overview')).body;assert.deepEqual(exams.map(e=>e.department).sort(),['sales','technical']);
- for(const e of exams){assert.equal(e.questions.length,20);assert.equal(e.questions.reduce((s,q)=>s+q.points,0),100);assert.ok(e.questions.every(q=>q.type==='mcq'));assert.ok(e.title_en);}
+ const all=(await f.request('/admin/overview')).body.exams;const exams=all.filter(e=>e.audience==='employee');assert.deepEqual(exams.map(e=>e.department).sort(),['sales','technical']);assert.deepEqual(all.filter(e=>e.audience==='applicant').map(e=>[e.department,e.pass_percent]).sort(),[['sales',70],['technical',70]]);
+ for(const e of all){assert.equal(e.questions.length,20);assert.equal(e.questions.reduce((s,q)=>s+q.points,0),100);assert.ok(e.questions.every(q=>q.type==='mcq'));assert.ok(e.title_en);}
 });
 
 test('AI analysis covers multiple-choice topics, never sends employee identity, and runs automatically after submit',async()=>{

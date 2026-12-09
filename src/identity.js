@@ -13,8 +13,8 @@ export async function principalForEmail(env,email){
  if(adminEmails(env).includes(email))return {role:'admin',id:'admin:'+await hash(email),email,name:email,version:1};
  const hr=await sql(env,'SELECT email,name,auth_version FROM hr_users WHERE email=? AND active=1',email).first();
  if(hr)return {role:'hr',id:'hr:'+hr.email.toLowerCase(),email:hr.email.toLowerCase(),name:hr.name,version:hr.auth_version};
- const e=await sql(env,'SELECT id,name,email,department,auth_version FROM employees WHERE email=? AND active=1',email).first();
- return e?{role:'employee',id:e.id,email:e.email,name:e.name,department:e.department,version:e.auth_version}:null;
+ const e=await sql(env,'SELECT id,name,email,department,auth_version,kind FROM employees WHERE email=? AND active=1',email).first();
+ return e?{role:e.kind==='applicant'?'applicant':'employee',id:e.id,email:e.email,name:e.name,department:e.department,version:e.auth_version}:null;
 }
 async function throttle(request,env,kind,email=''){
  const now=Date.now(),bucket=Math.floor(now/3600000),ip=request.headers.get('cf-connecting-ip')||'local';
@@ -44,7 +44,7 @@ async function autoBindByCompanyEmail(env,profile){
   let email;try{email=normalizeEmail(raw);}catch{continue;}
   if(!email.endsWith('@'+domain)||adminEmails(env).includes(email))continue;
   const taken='NOT EXISTS (SELECT 1 FROM employees WHERE lark_open_id=?) AND NOT EXISTS (SELECT 1 FROM hr_users WHERE lark_open_id=?)';
-  const emp=await sql(env,'SELECT id FROM employees WHERE email=? AND active=1 AND lark_open_id IS NULL',email).first();
+  const emp=await sql(env,"SELECT id FROM employees WHERE email=? AND active=1 AND kind='employee' AND lark_open_id IS NULL",email).first();
   const hr=emp?null:await sql(env,'SELECT email FROM hr_users WHERE email=? AND active=1 AND lark_open_id IS NULL',email).first();
   if(!emp&&!hr)continue;
   const r=emp?await sql(env,`UPDATE employees SET lark_open_id=?,lark_tenant_key=? WHERE id=? AND lark_open_id IS NULL AND ${taken}`,profile.open_id,profile.tenant_key,emp.id,profile.open_id,profile.open_id).run()
@@ -76,6 +76,27 @@ export async function handleIdentity(request,env,readBody,fetcher=fetch){
    }
   }
   return json({ok:true,message:'หากอีเมลนี้ได้รับสิทธิ์ คุณจะได้รับรหัสยืนยันภายในไม่กี่นาที'},200,{'set-cookie':flowCookie('email_flow',id,request,'/api/auth/email',600)});
+ }
+ // ผู้สมัครงานลงทะเบียนด้วยรหัสเชิญจาก HR แล้วยืนยันอีเมลด้วย OTP ตามขั้นตอนเข้าสู่ระบบปกติ
+ if(path==='/api/auth/apply' && request.method==='POST'){
+  requireValue(authAvailability(env).email,'ยังไม่ได้ตั้งค่าบริการส่งอีเมล กรุณาติดต่อผู้ดูแล',503);
+  const b=await readBody(request),email=normalizeEmail(b.email);await throttle(request,env,'apply',email);
+  const code=String(b.code||'').trim().toUpperCase();requireValue(/^[A-Z0-9]{4,16}$/.test(code),'รหัสเชิญไม่ถูกต้อง');
+  const name=String(b.name||'').trim(),phone=String(b.phone||'').replace(/[^0-9+]/g,'');
+  requireValue(name.length>=2&&name.length<=200,'กรุณากรอกชื่อ–นามสกุล');requireValue(/^\+?[0-9]{9,15}$/.test(phone),'กรุณากรอกเบอร์โทรศัพท์ให้ถูกต้อง');
+  const inv=await sql(env,'SELECT * FROM invites WHERE code=? AND active=1 AND expires_at>?',code,Date.now()).first();
+  requireValue(inv,'รหัสเชิญไม่ถูกต้องหรือหมดอายุ กรุณาติดต่อเจ้าหน้าที่',404);
+  requireValue(!adminEmails(env).includes(email)&&!await sql(env,'SELECT email FROM hr_users WHERE email=?',email).first(),'อีเมลนี้ใช้สมัครสอบไม่ได้',409);
+  const old=await sql(env,'SELECT id,kind FROM employees WHERE email=?',email).first();
+  requireValue(!old||old.kind==='applicant','อีเมลนี้เป็นบัญชีพนักงาน กรุณาเข้าสู่ระบบตามปกติ',409);
+  if(old){await sql(env,'UPDATE employees SET name=?,phone=?,department=?,invite_code=?,active=1 WHERE id=?',name,phone,inv.department,code,old.id).run();}
+  else{
+   const r=await sql(env,'UPDATE invites SET uses=uses+1 WHERE code=? AND (max_uses IS NULL OR uses<max_uses)',code).run();requireValue(r.meta.changes,'รหัสเชิญนี้ถูกใช้ครบจำนวนแล้ว กรุณาติดต่อเจ้าหน้าที่',409);
+   const id='APP-'+randomCode().slice(0,8).toUpperCase();
+   await sql(env,"INSERT INTO employees(id,name,department,email,phone,invite_code,kind,code_hash,created_at) VALUES(?,?,?,?,?,?,'applicant','',?)",id,name,inv.department,email,phone,code,Date.now()).run();
+   await sql(env,'INSERT INTO audit_log VALUES(?,?,?,?,?)',crypto.randomUUID(),email,'applicant_register',id+' · '+code,Date.now()).run();
+  }
+  return json({ok:true,department:inv.department});
  }
  if(path==='/api/auth/email/verify' && request.method==='POST'){
   requireValue(env.SESSION_SECRET?.length>=32,'ยังไม่ได้ตั้งค่าระบบเข้าสู่ระบบ',503);

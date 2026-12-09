@@ -10,7 +10,8 @@ export function text(value, max = 200) { requireValue(typeof value === 'string' 
 export function validateExam(input) {
   const title = text(input.title); requireValue(typeof input.department === 'string' && Object.hasOwn(DEPARTMENTS,input.department), 'กรุณาเลือกฝ่าย');
   requireValue(Number.isInteger(input.duration_minutes) && input.duration_minutes >= 1 && input.duration_minutes <= 180, 'เวลาสอบต้องอยู่ระหว่าง 1–180 นาที');
-  requireValue(input.pass_percent === 95, 'เกณฑ์ผ่านของบริษัทคือ 95%');
+  const audience = input.audience === 'applicant' ? 'applicant' : 'employee';
+  requireValue(input.pass_percent === (audience === 'applicant' ? 70 : 95), audience === 'applicant' ? 'เกณฑ์ผ่านของผู้สมัครงานคือ 70%' : 'เกณฑ์ผ่านของบริษัทคือ 95%');
   requireValue(Array.isArray(input.questions) && input.questions.length > 0 && input.questions.length <= 50, 'ข้อสอบต้องมี 1–50 ข้อ');
   const questions = input.questions.map((q, i) => {
     requireValue(['mcq', 'essay'].includes(q.type), 'ประเภทคำถามไม่ถูกต้อง');
@@ -28,7 +29,7 @@ export function validateExam(input) {
     }
     return out;
   });
-  return { title, title_en: optionalText(input.title_en), department: input.department, duration_minutes: input.duration_minutes, pass_percent: input.pass_percent, questions };
+  return { title, title_en: optionalText(input.title_en), audience, department: input.department, duration_minutes: input.duration_minutes, pass_percent: input.pass_percent, questions };
 }
 export function publicExam(exam) {
   return { id: exam.id, title: exam.title, department: exam.department, duration_minutes: exam.duration_minutes, pass_percent: exam.pass_percent,
