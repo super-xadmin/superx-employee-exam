@@ -1,6 +1,6 @@
 import { HttpError, requireValue, text, DEPARTMENTS, DEPARTMENTS_EN, deptLabel, optionalText, certificateNumber, validateExam, publicExam, normalizeAnswers, grade, regrade, csvCell } from './domain.js';
 import { readSession, cookie } from './auth.js';
-import { finalize, expireAttempts, dispatchNotifications, aiAnalysis, autoAnalyze } from './services.js';
+import { finalize, expireAttempts, dispatchNotifications, aiAnalysis, autoAnalyze, sendLark } from './services.js';
 import {handleIdentity,authAvailability,normalizeEmail,adminEmails} from './identity.js';
 import { sampleExams } from './seed.js';
 import { handleLessons } from './lessons.js';
@@ -39,7 +39,7 @@ async function route(request,env,ctx,fetcher) {
   if(!['GET','HEAD'].includes(method)) requireValue(request.headers.get('origin')===url.origin,'ที่มาของคำขอไม่ถูกต้อง',403);
   if(path==='/api/config' && method==='GET') return json({company:env.COMPANY_NAME || 'SuperX Academy',departments:DEPARTMENTS,pass_percent:95,max_attempts:2,auth:authAvailability(env)});
   if(path==='/api/logout' && method==='POST') return json({ok:true},200,{'set-cookie':cookie('',request,true)});
-  const identity=await handleIdentity(request,env,body,fetcher);if(identity)return identity;
+  const identity=await handleIdentity(request,env,body,fetcher,ctx);if(identity)return identity;
   const user=await readSession(request,env);
   if(path==='/api/me' && method==='GET')return json({user:{role:user.role,id:user.id,name:user.name,name_en:user.name_en||null,email:user.email,department:user.department}});
   if(path.startsWith('/api/admin/')) requireValue(user.role==='admin','เฉพาะผู้ประเมิน',403);
@@ -122,7 +122,7 @@ async function route(request,env,ctx,fetcher) {
       }
       a=await finalize(env,a,answers);
       if(a.status==='in_progress')throw new HttpError(409,'ข้อมูลเปลี่ยนแปลง กรุณาโหลดหน้าใหม่');
-      ctx.waitUntil(dispatchNotifications(env).catch(()=>{}));ctx.waitUntil(autoAnalyze(env,a.id).catch(()=>{}));return json({attempt:forUser(a,user)});
+      ctx.waitUntil(dispatchNotifications(env,fetcher).catch(()=>{}));ctx.waitUntil(autoAnalyze(env,a.id).catch(()=>{}));return json({attempt:forUser(a,user)});
     }
   }
   if(path==='/api/admin/overview' && method==='GET') {
@@ -131,7 +131,7 @@ async function route(request,env,ctx,fetcher) {
     const {results:exams}=await env.DB.prepare('SELECT * FROM exams WHERE archived=0 ORDER BY created_at DESC LIMIT 200').all();
     const {results:counts}=await env.DB.prepare('SELECT exam_id,count(*) AS n FROM attempts GROUP BY exam_id').all();
     const {results:attempts}=await env.DB.prepare("SELECT a.id,a.employee_id,a.exam_id,a.attempt_no,a.status,a.result_json,a.submitted_at,a.started_at,e.name,e.department FROM attempts a JOIN employees e ON e.id=a.employee_id WHERE e.kind='employee' ORDER BY a.started_at DESC LIMIT 1000").all();
-    const {results:notifications}=await env.DB.prepare('SELECT id,attempt_id,state,tries,last_error,sent_at FROM notifications ORDER BY rowid DESC LIMIT 100').all();
+    const {results:notifications}=await env.DB.prepare("SELECT id,attempt_id,state,tries,last_error,sent_at,json_extract(event_json,'$.type') AS type,json_extract(event_json,'$.kind') AS kind,json_extract(event_json,'$.name') AS name,json_extract(event_json,'$.status') AS status FROM notifications ORDER BY rowid DESC LIMIT 100").all();
     const {results:audit}=await env.DB.prepare('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 30').all();
     const {results:hr_users}=await env.DB.prepare('SELECT email,name,active,lark_open_id,created_at FROM hr_users ORDER BY created_at DESC').all();
     return json({hr_users,employees,exams:exams.map(({questions_json,...e})=>({...e,questions:JSON.parse(questions_json),attempt_count:counts.find(c=>c.exam_id===e.id)?.n||0})),attempts:attempts.map(({result_json,...a})=>({...a,result:result_json?JSON.parse(result_json):null})),notifications,audit,integrations:{lark:!!env.LARK_WEBHOOK_URL,ai:env.AI_ENABLED==='true' && !!env.AI}});
@@ -202,7 +202,7 @@ async function route(request,env,ctx,fetcher) {
     const change=await stmt(env,"UPDATE attempts SET result_json=?,status=?,reviewed_at=?,reviewer=?,revision=revision+1 WHERE id=? AND revision=? AND status IN ('passed','failed')",JSON.stringify(result),result.status,Date.now(),user.email,a.id,a.revision).run();
     requireValue(change.meta.changes,'ผลสอบมีการเปลี่ยนแปลง กรุณาโหลดใหม่',409);
     await audit(env,user.email,'regrade_attempt',`${a.employee_id} · ${title.slice(0,80)} · ${before.percent}% ${a.status} → ${result.percent}% ${result.status} | ${reason}`);
-    ctx.waitUntil(dispatchNotifications(env).catch(()=>{}));return json({ok:true,result});
+    ctx.waitUntil(dispatchNotifications(env,fetcher).catch(()=>{}));return json({ok:true,result});
   }
   const pub=path.match(/^\/api\/admin\/exams\/([\w-]+)\/publish$/);
   if(pub && method==='POST') {
@@ -225,7 +225,7 @@ async function route(request,env,ctx,fetcher) {
     const reviewer=user.email,result=grade(exam,answers,b.reviews);
     const change=await stmt(env,"UPDATE attempts SET result_json=?, status=?, reviewed_at=?, reviewer=?, revision=revision+1 WHERE id=? AND revision=? AND status='pending_review'",JSON.stringify(result),result.status,Date.now(),reviewer,a.id,a.revision).run();
     requireValue(change.meta.changes,'มีผู้ประเมินยืนยันผลไปแล้ว',409);await audit(env,reviewer,'review_attempt',a.id);
-    ctx.waitUntil(dispatchNotifications(env).catch(()=>{}));return json({ok:true,result});
+    ctx.waitUntil(dispatchNotifications(env,fetcher).catch(()=>{}));return json({ok:true,result});
   }
   if(path==='/api/admin/hr' && method==='POST') {
     const b=await body(request),email=normalizeEmail(b.email),name=text(b.name,200);
@@ -244,15 +244,30 @@ async function route(request,env,ctx,fetcher) {
   }
   if(path==='/api/admin/notifications/retry' && method==='POST') {
     const b=await body(request);requireValue(env.LARK_WEBHOOK_URL,'ยังไม่ได้เชื่อมต่อ Lark',503);
-    await stmt(env,"UPDATE notifications SET tries=0,next_at=0 WHERE id=? AND state!='sent' AND lease_until < ?",text(b.id),Date.now()).run();
-    ctx.waitUntil(dispatchNotifications(env).catch(()=>{}));return json({ok:true});
+    await stmt(env,"UPDATE notifications SET tries=0,next_at=0,state='pending' WHERE id=? AND state!='sent' AND lease_until < ?",text(b.id),Date.now()).run();
+    ctx.waitUntil(dispatchNotifications(env,fetcher).catch(()=>{}));return json({ok:true});
+  }
+  if(path==='/api/admin/notifications/test' && method==='POST') {
+    requireValue(env.LARK_WEBHOOK_URL,'ยังไม่ได้ตั้งค่า LARK_WEBHOOK_URL ใน Cloudflare',503);
+    try{await sendLark(env,{msg_type:'interactive',card:{config:{wide_screen_mode:true},header:{template:'blue',title:{tag:'plain_text',content:'🔔 ทดสอบการเชื่อมต่อ SuperX Academy'}},elements:[{tag:'div',text:{tag:'lark_md',content:'กลุ่มนี้จะได้รับแจ้งเตือน:\n• ผลสอบพนักงาน (ผ่าน / ไม่ผ่าน / ไม่ผ่านครบ 2 ครั้ง)\n• ผู้สมัครลงทะเบียนใหม่\n• ผลแบบทดสอบผู้สมัคร'}}]}},fetcher);}
+    catch(e){if(e instanceof HttpError)throw e;throw new HttpError(502,e.message||'ส่งไม่สำเร็จ');}
+    await audit(env,user.email,'lark_test','webhook');return json({ok:true});
   }
   if(path==='/api/admin/export' && method==='GET') return exportCsv(env);
   throw new HttpError(404,'ไม่พบรายการ');
 }
+// ใช้โดเมนหลักของบริษัท (APP_URL) เป็นที่อยู่เดียว: ลิงก์ workers.dev เดิมจะพาไปโดเมนหลักอัตโนมัติ
+function canonicalRedirect(request,env){
+  if(!env.APP_URL||!['GET','HEAD'].includes(request.method))return null;
+  let app;try{app=new URL(env.APP_URL);}catch{return null;}
+  const url=new URL(request.url);
+  if(app.protocol!=='https:'||url.hostname===app.hostname||!url.hostname.endsWith('.workers.dev'))return null;
+  return new Response(null,{status:301,headers:{location:app.origin+url.pathname+url.search,'cache-control':'public, max-age=3600'}});
+}
 export function createWorker(fetcher=(...args)=>fetch(...args)){return {
   async fetch(request,env,ctx) {
     let response;
+    const moved=canonicalRedirect(request,env);if(moved)return moved;
     try {response=await route(request,env,ctx,fetcher);}catch(e){response=json({error:e instanceof HttpError?e.message:'ระบบขัดข้อง กรุณาลองอีกครั้ง'},e instanceof HttpError?e.status:500);}
     const out=new Response(response.body,response);
     out.headers.set('x-content-type-options','nosniff');out.headers.set('referrer-policy','same-origin');
@@ -261,6 +276,6 @@ export function createWorker(fetcher=(...args)=>fetch(...args)){return {
     if(new URL(request.url).protocol==='https:')out.headers.set('strict-transport-security','max-age=31536000');
     return out;
   },
-  async scheduled(_event,env,ctx) {ctx.waitUntil((async()=>{await expireAttempts(env);await dispatchNotifications(env);await stmt(env,'DELETE FROM login_limits WHERE expires_at < ?',Date.now()).run();await stmt(env,'DELETE FROM email_challenges WHERE expires_at < ?',Date.now()).run();await stmt(env,'DELETE FROM oauth_states WHERE expires_at < ?',Date.now()).run();})());}
+  async scheduled(_event,env,ctx) {ctx.waitUntil((async()=>{await expireAttempts(env);await dispatchNotifications(env,fetcher);await stmt(env,'DELETE FROM login_limits WHERE expires_at < ?',Date.now()).run();await stmt(env,'DELETE FROM email_challenges WHERE expires_at < ?',Date.now()).run();await stmt(env,'DELETE FROM oauth_states WHERE expires_at < ?',Date.now()).run();})());}
 };}
 export default createWorker();

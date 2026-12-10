@@ -14,30 +14,63 @@ export async function expireAttempts(env) {
   const {results} = await env.DB.prepare("SELECT * FROM attempts WHERE status='in_progress' AND deadline < ? LIMIT 50").bind(Date.now()).all();
   for (const a of results) await finalize(env,a,JSON.parse(a.answers_json));
 }
-export async function dispatchNotifications(env, fetcher = fetch) {
-  if (!env.LARK_WEBHOOK_URL) return;
+// ---------- แจ้งเตือนเข้ากลุ่ม Lark (การ์ดข้อความผ่าน Custom Bot) ----------
+function larkTarget(env) {
   const target = new URL(env.LARK_WEBHOOK_URL);
   if (target.protocol !== 'https:' || !['open.larksuite.com','open.feishu.cn'].includes(target.hostname) || !/^\/open-apis\/bot\/v2\/hook\/[\w-]+$/.test(target.pathname)) throw new Error('Invalid Lark webhook configuration');
+  return target;
+}
+// ค่าที่ผู้ใช้กรอกเอง (ชื่อ ฯลฯ) ตัดอักขระจัดรูปแบบของ Lark ออก กันข้อความเพี้ยน/ลิงก์แฝง
+const md = v => String(v ?? '—').replace(/[*_~`<>\[\]()#|\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) || '—';
+const field = (label, value) => ({ is_short: true, text: { tag: 'lark_md', content: `**${label}**\n${md(value)}` } });
+const deptName = d => DEPARTMENTS[d === 'installation' ? 'technical' : d] || d || '—';
+function card(color, title, fields, note, button) {
+  const elements = [{ tag: 'div', fields }];
+  if (note) elements.push({ tag: 'note', elements: [{ tag: 'plain_text', content: note }] });
+  if (button) elements.push({ tag: 'action', actions: [{ tag: 'button', type: 'primary', text: { tag: 'plain_text', content: button.text }, url: button.url }] });
+  return { msg_type: 'interactive', card: { config: { wide_screen_mode: true }, header: { template: color, title: { tag: 'plain_text', content: title.slice(0, 120) } }, elements } };
+}
+export function larkMessage(e, env) {
+  const app = env.APP_URL ? String(env.APP_URL).replace(/\/$/, '') : '';
+  if (e.type === 'applicant_register') {
+    return card('blue', `🆕 ผู้สมัครลงทะเบียนใหม่ · ${md(e.name)}`, [field('ชื่อ', e.name), field('ตำแหน่ง', deptName(e.department)), field('โทรศัพท์', e.phone), field('อีเมล', e.email), field('รอบสัมภาษณ์', e.invite_label), field('รหัสเชิญ', e.invite_code)], 'ผู้สมัครจะได้รับรหัสยืนยันทางอีเมลและทำแบบทดสอบได้ 1 ครั้ง', app && { text: 'ดูผู้สมัครในระบบ', url: app + '/' });
+  }
+  const r = e.result || {}, pct = r.percent ?? null, score = r.total ? `${r.earned}/${r.total}${pct === null ? '' : ` (${pct}%)`}` : '—';
+  const updated = e.previous_status && e.previous_status !== 'in_progress' ? (e.previous_status === 'pending_review' ? ' · ผลหลังตรวจข้อเขียน' : ' · อัปเดตผล') : '';
+  const review = app && { text: 'ดูผลในระบบ', url: `${app}/#review/${e.attempt_id}` };
+  if (e.kind === 'applicant') {
+    const ok = e.status === 'passed';
+    return card(ok ? 'green' : 'red', `${ok ? '🟢 ผู้สมัครผ่านเกณฑ์' : '🔴 ผู้สมัครไม่ผ่านเกณฑ์'} · ${md(e.name)}${updated}`, [field('ชื่อ', e.name), field('ตำแหน่ง', deptName(e.department)), field('คะแนน', score), field('เกณฑ์ผ่าน', `${e.pass_percent ?? 70}%`), field('โทรศัพท์', e.phone), field('อีเมล', e.email)], `แบบทดสอบ: ${md(e.title)} · ผู้สมัครไม่เห็นคะแนน`, review);
+  }
+  const base = [field('พนักงาน', `${e.name} (${e.employee_id})`), field('ฝ่าย', deptName(e.department)), field('คะแนน', score), field('ครั้งที่สอบ', `${e.attempt_no}/2`)];
+  if (e.status === 'pending_review') return card('wathet', `📝 รอตรวจข้อเขียน · ${md(e.name)}`, base, `ข้อสอบ: ${md(e.title)} · คะแนนนี้ยังไม่รวมข้อเขียน`, review);
+  if (e.status === 'passed') return card('green', `✅ ผ่านการประเมิน · ${md(e.name)}${updated}`, base, `ข้อสอบ: ${md(e.title)} · ออกใบประกาศได้ในระบบ`, review);
+  if (e.attempt_no >= 2) return card('red', `⛔ ไม่ผ่านครบ 2 ครั้ง · ${md(e.name)}${updated}`, [...base, field('สิทธิ์สอบซ่อม', 'หมดแล้ว')], `ข้อสอบ: ${md(e.title)} · ใช้ประกอบการพิจารณาออกใบเตือน (ฝ่าย HR)`, review);
+  return card('orange', `⚠️ ไม่ผ่านครั้งแรก · ${md(e.name)}${updated}`, [...base, field('สิทธิ์สอบซ่อม', 'เหลือ 1 ครั้ง')], `ข้อสอบ: ${md(e.title)} · เกณฑ์ผ่าน ${e.pass_percent ?? 95}%`, review);
+}
+const LARK_ERRORS = { 19021: 'ลายเซ็นไม่ถูกต้อง ตรวจ Signing Secret อีกครั้ง', 19022: 'บอทจำกัด IP ไว้ ให้ปิดการจำกัด IP', 19024: 'บอทตั้งคีย์เวิร์ดไว้ ให้ปิดการกรองคีย์เวิร์ด', 9499: 'ลิงก์ Webhook ไม่ถูกต้อง' };
+export async function sendLark(env, payload, fetcher = fetch) {
+  const body = { ...payload };
+  if (env.LARK_SIGNING_SECRET) { body.timestamp = String(Math.floor(Date.now() / 1000)); body.sign = await larkSignature(body.timestamp, env.LARK_SIGNING_SECRET); }
+  const response = await fetcher(larkTarget(env).toString(), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
+  const out = await response.json().catch(() => ({}));
+  if (!response.ok || out.code !== 0) { const err = new Error(LARK_ERRORS[out.code] || 'Lark ไม่รับข้อความ กรุณาตรวจการตั้งค่าบอท'); err.code = out.code; throw err; }
+}
+export async function dispatchNotifications(env, fetcher = fetch) {
+  if (!env.LARK_WEBHOOK_URL) return;
+  larkTarget(env);
   const now = Date.now();
-  const {results} = await env.DB.prepare("SELECT * FROM notifications WHERE state != 'sent' AND tries < 10 AND next_at <= ? AND lease_until < ? ORDER BY next_at LIMIT 20").bind(now,now).all();
+  const {results} = await env.DB.prepare("SELECT * FROM notifications WHERE state IN ('pending','sending') AND tries < 10 AND next_at <= ? AND lease_until < ? ORDER BY next_at LIMIT 20").bind(now,now).all();
   for (const n of results) {
     const lease = now + 60000;
-    const lock = await env.DB.prepare("UPDATE notifications SET state='sending', lease_until=?, tries=tries+1 WHERE id=? AND state != 'sent' AND lease_until < ? AND tries < 10").bind(lease,n.id,now).run();
+    const lock = await env.DB.prepare("UPDATE notifications SET state='sending', lease_until=?, tries=tries+1 WHERE id=? AND state IN ('pending','sending') AND lease_until < ? AND tries < 10").bind(lease,n.id,now).run();
     if (!lock.meta.changes) continue;
     try {
-      const e = JSON.parse(n.event_json), r = e.result;
-      const label = {pending_review:'รอผู้ประเมินตรวจข้อเขียน',passed:'ผ่าน',failed:'ไม่ผ่าน'}[e.status];
-      const lines = ['SuperX Academy • ผลสอบพนักงาน',`ชื่อ: ${e.name} (${e.employee_id})`, `ฝ่าย: ${DEPARTMENTS[e.department]}`,`ข้อสอบ: ${e.title}`,`ครั้งที่: ${e.attempt_no}/2`, `สถานะ: ${label}`,e.status === 'pending_review' ? `คะแนนที่ตรวจแล้ว: ${r.earned}/${r.total} (ยังไม่ใช่ผลสุดท้าย)` : `คะแนน: ${r.earned}/${r.total} (${r.percent}%)`, 'เกณฑ์ผ่าน: 95%',e.status === 'failed' ? (e.attempt_no === 1 ? 'สิทธิ์สอบซ่อม: เหลือ 1 ครั้ง' : 'ใช้สิทธิ์สอบซ่อมครบแล้ว') : '',`รหัสผลสอบ: ${e.attempt_id} • รุ่นผล ${n.revision}`].filter(Boolean);
-      if (env.APP_URL) lines.push(`ผู้ประเมิน: ${env.APP_URL}/#review/${e.attempt_id}`);
-      const payload = {msg_type:'text',content:{text:lines.join('\n')}};
-      if (env.LARK_SIGNING_SECRET) { payload.timestamp = String(Math.floor(Date.now()/1000)); payload.sign = await larkSignature(payload.timestamp,env.LARK_SIGNING_SECRET); }
-      const response = await fetcher(target.toString(),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)});
-      const body = await response.json();
-      if (!response.ok || body.code !== 0) throw new Error('lark_rejected');
+      await sendLark(env, larkMessage(JSON.parse(n.event_json), env), fetcher);
       await env.DB.prepare("UPDATE notifications SET state='sent', sent_at=?, lease_until=0, last_error=NULL WHERE id=?").bind(Date.now(),n.id).run();
-    } catch {
-      // Do not store URLs, provider responses, or secrets in logs.
-      await env.DB.prepare("UPDATE notifications SET state='pending', next_at=?, lease_until=0, last_error='ส่งไม่สำเร็จ กรุณาตรวจการตั้งค่า Lark' WHERE id=?").bind(Date.now()+Math.min(3600_000,30000*2**n.tries),n.id).run();
+    } catch (e) {
+      // ไม่บันทึก URL คำตอบของผู้ให้บริการ หรือคีย์ลับลงฐานข้อมูล
+      await env.DB.prepare("UPDATE notifications SET state='pending', next_at=?, lease_until=0, last_error=? WHERE id=?").bind(Date.now()+Math.min(3600_000,30000*2**n.tries),'ส่งไม่สำเร็จ: '+(LARK_ERRORS[e.code]||'กรุณาตรวจการตั้งค่า Lark'),n.id).run();
     }
   }
 }

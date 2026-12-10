@@ -1,5 +1,6 @@
 import {HttpError,requireValue} from './domain.js';
 import {hash,secureEqual,sessionToken,cookie,randomCode} from './auth.js';
+import {dispatchNotifications} from './services.js';
 const sql=(env,q,...args)=>env.DB.prepare(q).bind(...args);
 const json=(value,status=200,headers={})=>Response.json(value,{status,headers:{'cache-control':'no-store',...headers}});
 export function normalizeEmail(value){
@@ -55,7 +56,7 @@ async function autoBindByCompanyEmail(env,profile){
  }
  return null;
 }
-export async function handleIdentity(request,env,readBody,fetcher=fetch){
+export async function handleIdentity(request,env,readBody,fetcher=fetch,ctx=null){
  const url=new URL(request.url),path=url.pathname;
  if(path==='/api/login')throw new HttpError(410,'ใช้การเข้าสู่ระบบผ่านอีเมลหรือ Lark เท่านั้น');
  if(path==='/api/auth/email/request' && request.method==='POST'){
@@ -95,6 +96,9 @@ export async function handleIdentity(request,env,readBody,fetcher=fetch){
    const id='APP-'+randomCode().slice(0,8).toUpperCase();
    await sql(env,"INSERT INTO employees(id,name,department,email,phone,invite_code,kind,code_hash,created_at) VALUES(?,?,?,?,?,?,'applicant','',?)",id,name,inv.department,email,phone,code,Date.now()).run();
    await sql(env,'INSERT INTO audit_log VALUES(?,?,?,?,?)',crypto.randomUUID(),email,'applicant_register',id+' · '+code,Date.now()).run();
+   // แจ้งกลุ่ม Lark ว่ามีผู้สมัครใหม่ (ส่งผ่านคิวเดียวกับผลสอบ ส่งซ้ำอัตโนมัติถ้าล้มเหลว)
+   await sql(env,'INSERT OR IGNORE INTO notifications(id,attempt_id,revision,event_json) VALUES(?,NULL,0,?)','reg:'+id,JSON.stringify({type:'applicant_register',applicant_id:id,name,phone,email,department:inv.department,invite_code:code,invite_label:inv.label})).run();
+   ctx?.waitUntil(dispatchNotifications(env,fetcher).catch(()=>{}));
   }
   return json({ok:true,department:inv.department});
  }
